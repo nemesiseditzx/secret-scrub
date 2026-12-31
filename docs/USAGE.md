@@ -249,8 +249,12 @@ for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
 ```
 
 With **pino**, add a `formatters.log` hook that runs `scrubber.redactObject(obj)` on every log
-object. With **winston**, use `format((info) => scrubber.redactObject(info))()` as the first
-format. See `examples/express-middleware.mjs` for an Express error handler.
+object — see [`examples/pino-integration.mjs`](../examples/pino-integration.mjs). With
+**winston**, put a `format((info) => ...)` wrapper calling `scrubber.redactObject(info)` first
+(preserving Winston's `Symbol` keys) — see
+[`examples/winston-integration.mjs`](../examples/winston-integration.mjs). See
+[`examples/express-middleware.mjs`](../examples/express-middleware.mjs) for an Express error
+handler.
 
 ### Python: redact logging records
 
