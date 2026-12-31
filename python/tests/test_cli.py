@@ -40,6 +40,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Usage:", out)
         self.assertIn("Badhon EditzX", out)
+        self.assertIn("--allowlist-file <file>", out)
 
     def test_list_rules(self):
         code, out, _ = run(["--list-rules"])
@@ -158,6 +159,74 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("missing value", err)
 
+
+    def allowlist_rule_args(self):
+        # Keep the fixture words synthetic, not credential-shaped.
+        rules = self.write("allowlist-rule.json", json.dumps([
+            {"id": "fixture-word", "regex": "fixture-[A-Za-z]+", "flags": "g"},
+        ]))
+        return ["--rules", rules, "--only", "fixture-word"]
+
+    def test_allowlist_file_exact_values_from_repeated_utf8_files(self):
+        a = os.path.join(self.dir, "allowlist one.txt")
+        b = os.path.join(self.dir, "allowlist two.txt")
+        with open(a, "wb") as fh:
+            fh.write("\ufeff  fixture-alpha\t\r\n\r\n  # fixture-other\r\nfixture-.*\r\n".encode("utf-8"))
+        with open(b, "wb") as fh:
+            fh.write(b"fixture-beta\rfixture-alpha\n#" + b" " * 100000 + b"comment")
+        args = self.allowlist_rule_args() + ["--allowlist-file", a, f"--allowlist-file={b}", "--mode", "plain"]
+        code, out, err = run(args, "fixture-alpha fixture-beta fixture-other fixture-Alpha")
+        self.assertEqual((code, out, err), (0, "fixture-alpha fixture-beta [REDACTED] [REDACTED]", ""))
+        source = self.write("allowlist-example.log", "fixture-beta fixture-other")
+        self.assertEqual(run(args + [source]), (0, "fixture-beta [REDACTED]", ""))
+
+    def test_allowlist_file_reports_and_exit_codes(self):
+        allow = self.write("reports-allow.txt", "fixture-alpha\n")
+        args = self.allowlist_rule_args() + ["--allowlist-file", allow]
+        for mode in ("--check", "--json", "--sarif"):
+            with self.subTest(mode=mode):
+                code, out, err = run(args + [mode], "fixture-alpha fixture-other")
+                self.assertEqual(code, 1)
+                self.assertNotRegex(out + err, r"fixture-alpha|fixture-other")
+                if mode == "--check":
+                    self.assertEqual(out, "")
+                    self.assertIn("1 secret(s) found", err)
+                    self.assertIn(":1:15  fixture-word", err)
+                elif mode == "--json":
+                    report = json.loads(out)
+                    self.assertEqual(report["total"], 1)
+                    self.assertEqual(report["files"][0]["findings"][0]["column"], 15)
+                else:
+                    results = json.loads(out)["runs"][0]["results"]
+                    self.assertEqual(len(results), 1)
+                    self.assertEqual(results[0]["locations"][0]["physicalLocation"]["region"]["startColumn"], 15)
+                code, out, err = run(args + [mode], "fixture-alpha")
+                self.assertEqual(code, 0)
+                self.assertNotIn("fixture-alpha", out + err)
+
+    def test_allowlist_file_empty_and_absent(self):
+        empty = self.write("empty-allow.txt", "\n  \t\n# fixture-alpha\n")
+        args = self.allowlist_rule_args() + ["--mode", "plain"]
+        self.assertEqual(run(args, "fixture-alpha")[1], "[REDACTED]")
+        self.assertEqual(run(args + ["--allowlist-file", empty], "fixture-alpha")[1], "[REDACTED]")
+
+    def test_allowlist_file_errors_fail_closed(self):
+        invalid = os.path.join(self.dir, "invalid-allow.txt")
+        valid = self.write("valid-allow.txt", "fixture-alpha\n")
+        with open(invalid, "wb") as fh:
+            fh.write(b"fixture-alpha\n\xff")
+        for args in (
+            ["--allowlist-file"], ["--allowlist-file="], ["--allowlist-file", "--check"],
+            ["--allowlist-file", os.path.join(self.dir, "missing-allow.txt")],
+            ["--allowlist-file", self.dir],
+            ["--allowlist-file", valid, "--allowlist-file", invalid],
+        ):
+            with self.subTest(args=args):
+                code, out, err = run(self.allowlist_rule_args() + args, "fixture-alpha")
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("allowlist", err)
+                self.assertNotIn("fixture-alpha", err)
 
 if __name__ == "__main__":
     unittest.main()

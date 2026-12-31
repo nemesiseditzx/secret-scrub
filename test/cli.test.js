@@ -28,6 +28,7 @@ test('--help prints usage', () => {
   assert.match(r.stdout, /Usage:/);
   assert.match(r.stdout, /--mode <label\|hash\|mask\|plain>/);
   assert.match(r.stdout, /Badhon EditzX/);
+  assert.match(r.stdout, /--allowlist-file <file>/);
 });
 
 test('--list-rules lists the built-in rules', () => {
@@ -157,4 +158,84 @@ test('bad usage exits 2 with a message', () => {
   const missingValue = run(['--mode']);
   assert.equal(missingValue.status, 2);
   assert.match(missingValue.stderr, /missing value/);
+});
+
+// A deliberately non-credential-shaped custom rule keeps these CLI cases synthetic.
+function allowlistRuleArgs() {
+  const rules = join(dir, 'allowlist-rule.json');
+  writeFileSync(rules, JSON.stringify([
+    { id: 'fixture-word', regex: 'fixture-[A-Za-z]+', flags: 'g' },
+  ]));
+  return ['--rules', rules, '--only', 'fixture-word'];
+}
+
+test('--allowlist-file preserves exact values from repeated UTF-8 files', () => {
+  const a = join(dir, 'allowlist one.txt');
+  const b = join(dir, 'allowlist two.txt');
+  writeFileSync(a, '\ufeff  fixture-alpha\t\r\n\r\n  # fixture-other\r\nfixture-.*\r\n');
+  writeFileSync(b, 'fixture-beta\rfixture-alpha\n#' + ' '.repeat(100000) + 'comment');
+  const args = [...allowlistRuleArgs(), '--allowlist-file', a, `--allowlist-file=${b}`, '--mode', 'plain'];
+  const r = run(args, 'fixture-alpha fixture-beta fixture-other fixture-Alpha');
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, 'fixture-alpha fixture-beta [REDACTED] [REDACTED]');
+  assert.equal(r.stderr, '');
+  const input = join(dir, 'allowlist-example.log');
+  writeFileSync(input, 'fixture-beta fixture-other');
+  const fromFile = run([...args, input]);
+  assert.equal(fromFile.status, 0);
+  assert.equal(fromFile.stdout, 'fixture-beta [REDACTED]');
+});
+
+test('--allowlist-file applies to check, JSON and SARIF without logging entries', () => {
+  const allow = join(dir, 'reports-allow.txt');
+  writeFileSync(allow, 'fixture-alpha\n');
+  const args = [...allowlistRuleArgs(), '--allowlist-file', allow];
+  const input = 'fixture-alpha fixture-other';
+  for (const mode of ['--check', '--json', '--sarif']) {
+    const r = run([...args, mode], input);
+    assert.equal(r.status, 1);
+    assert.doesNotMatch(r.stdout + r.stderr, /fixture-alpha|fixture-other/);
+    if (mode === '--check') {
+      assert.equal(r.stdout, '');
+      assert.match(r.stderr, /1 secret\(s\) found/);
+      assert.match(r.stderr, /:1:15  fixture-word/);
+    } else if (mode === '--json') {
+      const report = JSON.parse(r.stdout);
+      assert.equal(report.total, 1);
+      assert.equal(report.files[0].findings[0].column, 15);
+    } else {
+      const results = JSON.parse(r.stdout).runs[0].results;
+      assert.equal(results.length, 1);
+      assert.equal(results[0].locations[0].physicalLocation.region.startColumn, 15);
+    }
+    const clean = run([...args, mode], 'fixture-alpha');
+    assert.equal(clean.status, 0);
+    assert.doesNotMatch(clean.stdout + clean.stderr, /fixture-alpha/);
+  }
+});
+
+test('--allowlist-file empty files and omitted options leave detection unchanged', () => {
+  const empty = join(dir, 'empty-allow.txt');
+  writeFileSync(empty, '\n  \t\n# fixture-alpha\n');
+  const args = [...allowlistRuleArgs(), '--mode', 'plain'];
+  assert.equal(run(args, 'fixture-alpha').stdout, '[REDACTED]');
+  assert.equal(run([...args, '--allowlist-file', empty], 'fixture-alpha').stdout, '[REDACTED]');
+});
+
+test('--allowlist-file errors fail closed before emitting input or entries', () => {
+  const invalid = join(dir, 'invalid-allow.txt');
+  const valid = join(dir, 'valid-allow.txt');
+  writeFileSync(invalid, Buffer.concat([Buffer.from('fixture-alpha\n'), Buffer.from([0xff])]));
+  writeFileSync(valid, 'fixture-alpha\n');
+  for (const args of [
+    ['--allowlist-file'], ['--allowlist-file='], ['--allowlist-file', '--check'],
+    ['--allowlist-file', join(dir, 'missing-allow.txt')], ['--allowlist-file', dir],
+    ['--allowlist-file', valid, '--allowlist-file', invalid],
+  ]) {
+    const r = run([...allowlistRuleArgs(), ...args], 'fixture-alpha');
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /allowlist/i);
+    assert.doesNotMatch(r.stderr, /fixture-alpha/);
+  }
 });

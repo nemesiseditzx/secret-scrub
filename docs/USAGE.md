@@ -211,12 +211,30 @@ secret-scrub --sarif [options] [file ...]  Print a SARIF 2.1.0 report (exit 1 wh
 | `--no-entropy` | disable `generic-entropy` |
 | `--entropy-threshold <n>` | entropy threshold (default 3.5) |
 | `--rules <file>` | load extra rules from JSON |
+| `--allowlist-file <file>` | load exact allowed values from a UTF-8 text file (repeatable) |
 | `--list-rules` | print built-in rules and exit |
 | `--version` | print version + author and exit |
 | `-h, --help` | help |
 
 Exit codes: `0` clean / success · `1` findings in `--check`/`--json`/`--sarif` mode ·
-`2` usage or I/O error. `-` as a file name reads stdin. Multiple files are processed in order.
+`2` usage or I/O error. `-` as an input file name reads stdin. Multiple input files are processed in order.
+
+**Allowlist files**
+
+Both CLIs accept `--allowlist-file allow.txt` (or `--allowlist-file=allow.txt`) to retain
+known non-secret values that would otherwise be false positives. List one exact, case-sensitive
+value per line in a UTF-8 text file (optional BOM; LF, CRLF or CR line endings). Leading and
+trailing spaces and tabs are trimmed; blank lines and full-line comments beginning with `#` are
+ignored. Entries are literal strings, not regexes, and repeated flags combine their entries.
+
+```sh
+secret-scrub --allowlist-file known-false-positives.txt --check app.log
+```
+
+The allowlist applies to redaction, check, JSON and SARIF alike. A missing, unreadable or invalid
+UTF-8 allowlist file exits 2 before emitting input or reports. Only allowlist values known to be
+safe to expose; allowlisted values are deliberately left as-is in redacted text. Do not add
+real credentials to these files, and do not accept an untrusted allowlist.
 
 **JSON report**
 

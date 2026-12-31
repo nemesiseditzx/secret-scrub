@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 from typing import Any, Dict, List, Optional, TextIO
 
@@ -30,6 +32,7 @@ Options:
       --no-entropy                    Disable generic entropy detection
       --entropy-threshold <n>         Entropy threshold in bits/char (default: 3.5)
       --rules <file>                  Load extra rules from a JSON file
+      --allowlist-file <file>         Load exact allowed values, one per line (repeatable)
       --list-rules                    List built-in rules and exit
       --version                       Print version and author and exit
   -h, --help                          Show this help
@@ -49,7 +52,7 @@ def _split_ids(value: str) -> List[str]:
 def _parse_args(argv: List[str]) -> Dict[str, Any]:
     o: Dict[str, Any] = {
         "mode": "label", "check": False, "json": False, "sarif": False, "only": [], "disable": [],
-        "entropy": True, "entropy_threshold": None, "rule_files": [], "files": [],
+        "entropy": True, "entropy_threshold": None, "rule_files": [], "allowlist_files": [], "files": [],
         "help": False, "version": False, "list_rules": False,
     }
     args = list(argv)
@@ -104,6 +107,11 @@ def _parse_args(argv: List[str]) -> Dict[str, Any]:
                 raise UsageError(f"invalid number for --entropy-threshold: {raw}")
         elif a == "--rules":
             o["rule_files"].append(value(a))
+        elif a == "--allowlist-file":
+            path = value(a)
+            if not path or (inline is None and path.startswith("-")):
+                raise UsageError(f"missing value for {a}")
+            o["allowlist_files"].append(path)
         else:
             raise UsageError(f"unknown option: {a}")
         i += 1
@@ -127,6 +135,26 @@ def _load_custom_rules(files: List[str]) -> List[Dict[str, Any]]:
                 f'rules file {path} must be a JSON array or an object with a "rules" array'
             )
     return rules
+
+
+def _load_allowlist(files: List[str]) -> List[str]:
+    values: Dict[str, None] = {}
+    for path in files:
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                raise UsageError(f"allowlist file {path} is not a regular file")
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                for line in fh:
+                    value = line.rstrip("\n").strip(" \t")
+                    if value and not value.startswith("#"):
+                        values[value] = None
+        except UnicodeError:
+            # Do not include the offending bytes or any allowed values in errors.
+            raise UsageError(f"cannot load allowlist from {path}: invalid UTF-8")
+        except (OSError, ValueError) as exc:
+            detail = exc.strerror if isinstance(exc, OSError) else "invalid path"
+            raise UsageError(f"cannot load allowlist from {path}: {detail}")
+    return list(values)
 
 
 def _build_sarif(results: List[Dict[str, Any]], scrubber: Scrubber) -> Dict[str, Any]:
@@ -201,6 +229,7 @@ def main(
         if sum(1 for k in ("check", "json", "sarif") if opts[k]) > 1:
             raise UsageError("choose only one of --check, --json or --sarif")
         custom_rules = _load_custom_rules(opts["rule_files"])
+        allowlist = _load_allowlist(opts["allowlist_files"])
         try:
             scrubber = Scrubber(
                 mode=opts["mode"],
@@ -211,6 +240,7 @@ def main(
                     3.5 if opts["entropy_threshold"] is None else opts["entropy_threshold"]
                 ),
                 rules=custom_rules,
+                allowlist=allowlist,
             )
         except (ValueError, TypeError) as exc:
             raise UsageError(str(exc))
