@@ -230,7 +230,7 @@ benchmark is `scripts/bench.mjs`.
 
 - [ ] More token formats (community-driven — open a "New rule" issue)
 - [ ] `--fix` mode for `.env` files and config files
-- [ ] Optional allowlist file (`--allowlist allow.txt`)
+- [x] Optional allowlist file (`--allowlist-file allow.txt`), for exact known false positives
 - [ ] Homebrew / standalone binaries
 - [ ] Rule sets as versioned data packs
 

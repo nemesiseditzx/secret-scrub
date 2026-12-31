@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { Scrubber, VERSION, AUTHOR, MODES } from './scrubber.js';
 import { listRules } from './rules.js';
 
@@ -23,6 +23,7 @@ Options:
       --no-entropy                    Disable generic entropy detection
       --entropy-threshold <n>         Entropy threshold in bits/char (default: 3.5)
       --rules <file>                  Load extra rules from a JSON file
+      --allowlist-file <file>         Load exact allowed values, one per line (repeatable)
       --list-rules                    List built-in rules and exit
       --version                       Print version and author and exit
   -h, --help                          Show this help
@@ -49,7 +50,7 @@ async function readStream(stream) {
 function parseArgs(argv) {
   const o = {
     mode: 'label', check: false, json: false, sarif: false, only: [], disable: [],
-    entropy: true, entropyThreshold: undefined, ruleFiles: [], files: [],
+    entropy: true, entropyThreshold: undefined, ruleFiles: [], allowlistFiles: [], files: [],
     help: false, version: false, listRules: false,
   };
   const args = [...argv];
@@ -94,6 +95,12 @@ function parseArgs(argv) {
         break;
       }
       case '--rules': o.ruleFiles.push(value(a)); break;
+      case '--allowlist-file': {
+        const file = value(a);
+        if (!file || (inline === null && file.startsWith('-'))) throw new UsageError(`missing value for ${a}`);
+        o.allowlistFiles.push(file);
+        break;
+      }
       default: throw new UsageError(`unknown option: ${a}`);
     }
   }
@@ -114,6 +121,32 @@ function loadCustomRules(files) {
     rules.push(...list);
   }
   return rules;
+}
+
+function loadAllowlist(files) {
+  const values = new Set();
+  for (const file of files) {
+    let text;
+    try {
+      if (!statSync(file).isFile()) throw new UsageError(`allowlist file ${file} is not a regular file`);
+      text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
+    } catch (err) {
+      if (err instanceof UsageError) throw err;
+      // Report the filename, never the content of a malformed allowlist.
+      const detail = err.code === 'ERR_ENCODING_INVALID_ENCODED_DATA' ? 'invalid UTF-8' : err.code || 'I/O error';
+      throw new UsageError(`cannot load allowlist from ${file}: ${detail}`);
+    }
+    for (const line of text.split(/\r\n|\r|\n/)) {
+      // Match Python's space/tab trimming in linear time, even for long lines.
+      let start = 0;
+      let end = line.length;
+      while (start < end && (line[start] === ' ' || line[start] === '\t')) start++;
+      while (end > start && (line[end - 1] === ' ' || line[end - 1] === '\t')) end--;
+      const value = line.slice(start, end);
+      if (value && !value.startsWith('#')) values.add(value);
+    }
+  }
+  return [...values];
 }
 
 function buildSarif(results, scrubber) {
@@ -182,6 +215,7 @@ export async function runCli(argv, io = {}) {
       throw new UsageError('choose only one of --check, --json or --sarif');
     }
     const customRules = loadCustomRules(opts.ruleFiles);
+    const allowlist = loadAllowlist(opts.allowlistFiles);
     let scrubber;
     try {
       scrubber = new Scrubber({
@@ -191,6 +225,7 @@ export async function runCli(argv, io = {}) {
         entropy: opts.entropy,
         entropyThreshold: opts.entropyThreshold,
         rules: customRules,
+        allowlist,
       });
     } catch (err) {
       throw new UsageError(err.message);
